@@ -1,13 +1,15 @@
 # Sources
 
-The sources of the app: for each one a definition (`<id>.yaml`), a script if it needs one (`<id>.lua`) and its
-logo (`<id>.png`). `common.lua` is shared: it runs the definitions and has helpers for the scripts. `index.yaml`
-lists the sources and the libraries with their versions; the app compares it with the index of the repository to
-find updates (see "The index" below).
+The manga sources of [UltimateMangaReader](https://github.com/Rain92/UltimateMangaReader): for each one a
+definition (`<id>.yaml`), a script if it needs one (`<id>.lua`) and its logo (`<id>.png`). `common.lua` is shared:
+it runs the definitions and has helpers for the scripts. `index.yaml` lists the sources and the libraries with
+their versions. The app comes with the sources and compares their index with the one of this repository (its
+`master`) to find updates (see "The index" below).
 
-After a change, count up the minor version of the source in the index, then check the index (all sources load,
-and the entries that differ from the ones on `master` have newer versions there) and run the tests of the source
-(see `tests/README.md`):
+The app has this repository as its submodule `sources/`, and its tests check the sources. After a change, count up
+the minor version of the source in the index, then check the index (all sources load, and the entries that differ
+from the published ones, `origin/master` of this repository, have newer versions there) and run the tests of the
+source (see `tests/README.md` of the app), in the directory of the app:
 
     tests/run.sh index MangaTown
 
@@ -130,8 +132,8 @@ image:
 `<id>.lua` runs after `common.lua`. It defines the functions that fields name with `lua:`, and it can replace
 any of the calls of the app (then the section isn't needed): `fetchMangaList(update)`, `fetchMangaInfo(url,
 known)`, `fetchPageList(chapterUrl)`, `resolveImage(page)`. What they get and return, and what scripts can use
-(`http`, `re`, `html`, `json`, `raise`, ...), is documented in `src/mangasources/luasource.h` and
-`src/scripting/lualibs.h`. A script can also call the ones of the definition (`common.fetchMangaInfo(url)`, ...)
+(`http`, `re`, `html`, `json`, `raise`, ...), is documented in the app's `src/mangasources/luasource.h`
+and `src/scripting/lualibs.h`. A script can also call the ones of the definition (`common.fetchMangaInfo(url)`, ...)
 and change what they return.
 
 Helpers in `common.lua`:
