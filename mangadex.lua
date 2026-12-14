@@ -79,7 +79,8 @@ local function markdownToHtml(markdown)
     markdown = emphasisrx:replace(markdown, "")
     markdown = italicrx:replace(markdown, "\\1")
     markdown = blanklinesrx:replace(markdown, "\n\n")
-    return (text.trim(markdown):gsub("\n", "<br>"))
+    -- a < is no tag (e.g. "I <3 this"), the entities stay
+    return (text.trim(markdown):gsub("<", "&lt;"):gsub("\n", "<br>"))
 end
 
 -- --- the list
@@ -184,6 +185,10 @@ function fetchMangaList(update)
     listDownloads.count, listDownloads.interval = 0, 0
     -- offset + limit must not exceed 10000
     local windowSize, numPopular = 10000, 2000
+    -- (a check of the source: the first pages of the popular titles and of the catalogue, 100 titles per page)
+    if update.pageLimit then
+        windowSize, numPopular = 100 * update.pageLimit, math.min(numPopular, 100 * update.pageLimit)
+    end
 
     -- the chapters are english only, so only the titles that have english chapters
     local query = apiUrl .. "/manga?limit=100&offset={offset}&availableTranslatedLanguage[]=en" ..
@@ -202,7 +207,7 @@ function fetchMangaList(update)
             windowQuery = windowQuery .. "&createdAtSince=" .. state.since
         end
         crawlWindow(windowQuery, windowSize, state, update)
-        if state.total <= windowSize then
+        if state.total <= windowSize or update.pageLimit then
             break
         end
 
@@ -435,8 +440,9 @@ function fetchMangaInfo(url, known)
     local mangaId = uuidrx:match(url)
     local requestUrl = mangaId and apiUrl .. "/manga/" .. mangaId ..
                            "?includes[]=author&includes[]=artist&includes[]=cover_art" or url
-    -- the chapter list is loaded right after with its own timeouts, this allows for slow wifi as well
-    local response = http.get(requestUrl, {timeout = 6000})
+    -- The chapter list is loaded right after with its own timeouts, this allows for slow wifi as well. The edge
+    -- rejects requests with 400 while it throttles, a retry mostly works (like for the feed).
+    local response = http.get(requestUrl, {timeout = 12000, retryDelay = 1000, retryStatuses = {400}})
 
     local doc = common.json(response.body)
     local data = str(doc, "result") == "ok" and doc.data

@@ -570,7 +570,7 @@ local function addManga(state, title, url)
     mangas.urls[#mangas.urls + 1] = url
 end
 
--- the pages of a search of the api, false if one failed
+-- the pages of a search of the api, false and the error if one failed
 local function fetchSearch(order, pages, state, update, progressFrom, progressTo)
     local cursor = ""
     for page = 0, pages - 1 do
@@ -582,15 +582,15 @@ local function fetchSearch(order, pages, state, update, progressFrom, progressTo
         if cursor ~= "" then
             searchUrl = searchUrl .. "&cursor=" .. percentEncoded(cursor)
         end
-        local ok, response = pcall(http.get, searchUrl, {timeout = 10000})
+        local ok, response = pcall(common.wait, http.start(searchUrl, {timeout = 10000}), update)
         if not ok then
             log("search failed:", order, response.message)
-            return false
+            return false, response
         end
 
         local doc = common.json(response.body)
         if not doc or type(doc.data) ~= "table" then
-            return false
+            return false, {code = "parse", message = "Couldn't parse the search results."}
         end
         for _, r in ipairs(doc.data) do
             local slug = str(r, "slug")
@@ -617,7 +617,7 @@ local sitemaprx = re.compile([=[<loc>\s*([^<\s]*/sitemap-comic-(\d+)\.xml)\s*</l
 
 -- the slugs of the sitemaps, a retry goes on with the ones that are missing
 local function fetchSitemaps(state, update)
-    local index = http.get(source.baseUrl .. "/sitemap.xml", {timeout = 10000}).body
+    local index = common.wait(http.start(source.baseUrl .. "/sitemap.xml", {timeout = 10000}), update).body
     local urls, numbers = {}, {}
     for url, number in sitemaprx:gmatch(index) do
         number = tonumber(number)
@@ -630,18 +630,20 @@ local function fetchSitemaps(state, update)
         raise("parse", "Couldn't parse manga list.")
     end
     table.sort(numbers)
+    -- (a check of the source: the first ones)
+    for i = #numbers, (update.pageLimit or #numbers) + 1, -1 do
+        numbers[i] = nil
+    end
 
     local done = common.count(state.sitemapsDone)
     for _, number in ipairs(numbers) do
         if not state.sitemapsDone[number] then
-            local body = http.get(urls[number], {timeout = 30000}).body
-            if update.cancelled() then
-                raise("cancelled", "Download cancelled")
-            end
-            local entries = 0
+            local body = common.wait(http.start(urls[number], {timeout = 30000}), update).body
+            local entries, comics = 0, 0
             for loc in body:gmatch("<loc>(.-)</loc>") do
                 local at = loc:find("/comic/", 1, true)
                 if at then
+                    comics = comics + 1
                     local slug = loc:sub(at + 7)
                     if slug:find("^%s") or slug:find("%s$") then
                         slug = text.trim(slug)
@@ -658,6 +660,10 @@ local function fetchSitemaps(state, update)
                 if entries % 1000 == 0 then
                     update.progress(math.min(99, 20 + 80 * done // #numbers))
                 end
+            end
+            -- e.g. an error page, a retry asks again
+            if comics == 0 then
+                raise("parse", "No mangas in " .. urls[number])
             end
             state.sitemapsDone[number] = true
             done = done + 1
@@ -679,13 +685,16 @@ function fetchMangaList(update)
     -- from the sitemaps (only slugs)
     if not state.searched then
         -- the order of the list is the popularity, a retry searches again
-        local ok = fetchSearch("user_follow_count", popularPages, state, update, 0, 18)
-        ok = ok and not update.cancelled() and fetchSearch("created_at", latestPages, state, update, 18, 20)
+        local limit = update.pageLimit or math.huge
+        local ok, err = fetchSearch("user_follow_count", math.min(popularPages, limit), state, update, 0, 18)
+        if ok and not update.cancelled() then
+            ok, err = fetchSearch("created_at", math.min(latestPages, limit), state, update, 18, 20)
+        end
         if update.cancelled() then
             raise("cancelled", "Download cancelled")
         end
         if not ok then
-            raise("failed", "Couldn't load the popular titles.")
+            raise(err.code, "Couldn't load the popular titles: " .. err.message, err.status)
         end
         state.searched = true
     end

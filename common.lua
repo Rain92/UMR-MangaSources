@@ -37,22 +37,29 @@ local function withoutDots(url)
             segments[#segments + 1] = segment
         end
     end
-    return "/" .. table.concat(segments, "/") .. (path:find("/%.%.?$") and "/" or "") .. rest
+    -- a directory keeps its / at the end (not the root, which is the / at the start)
+    return "/" .. table.concat(segments, "/") .. (#segments > 0 and path:find("/%.%.?$") and "/" or "") .. rest
 end
 
--- url (e.g. of a link) resolved against base (the url of the page it is on), with the &amp; of html decoded.
+-- url (e.g. of a link) resolved against base (the url of the page it is on) like a browser does: with the &amp; of
+-- html decoded and without the spaces around it.
 function common.url(base, url)
-    url = url:gsub("&amp;", "&")
+    url = url:gsub("&amp;", "&"):match("^%s*(.-)%s*$")
     if url == "" or url:find("^%a[%w+.-]*:") then
         return url
     elseif url:sub(1, 2) == "//" then
-        return "https:" .. url
+        return (base:match("^%a[%w+.-]*:") or "https:") .. url
     end
-    local origin, path = base:match("^(%a[%w+.-]*://[^/?#]*)([^?#]*)")
+    local origin, path, query = base:match("^(%a[%w+.-]*://[^/?#]*)([^?#]*)([^#]*)")
     if not origin then
         return url
     elseif url:sub(1, 1) == "/" then
         return origin .. withoutDots(url)
+    -- the page itself, with another query or at a fragment
+    elseif url:sub(1, 1) == "?" then
+        return origin .. path .. url
+    elseif url:sub(1, 1) == "#" then
+        return origin .. path .. query .. url
     end
     return origin .. withoutDots((path:match("^.*/") or "/") .. url)
 end
@@ -86,6 +93,9 @@ for i, digit in ipairs({("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR
     jsDigits[digit] = i - 1
 end
 
+-- the escapes of JavaScript that aren't the character after the \ (besides \xHH and \uHHHH)
+local jsEscapes = {n = "\n", r = "\r", t = "\t", b = "\b", f = "\f", v = "\v", ["0"] = "\0", ["\n"] = ""}
+
 -- The single quoted JavaScript string at pos of s (its quote): its value and the position after it.
 local function jsString(s, pos)
     if s:sub(pos, pos) ~= "'" then
@@ -101,8 +111,15 @@ local function jsString(s, pos)
         if s:sub(j, j) == "'" then
             return table.concat(parts), j + 1
         end
-        parts[#parts + 1] = s:sub(j + 1, j + 1)
-        i = j + 2
+        local c = s:sub(j + 1, j + 1)
+        local hex = c == "x" and s:match("^%x%x", j + 2) or c == "u" and s:match("^%x%x%x%x", j + 2)
+        if hex then
+            parts[#parts + 1] = utf8.char(tonumber(hex, 16))
+            i = j + 2 + #hex
+        else
+            parts[#parts + 1] = jsEscapes[c] or c
+            i = j + 2
+        end
     end
 end
 
@@ -145,7 +162,8 @@ function common.unpackJs(packed)
 end
 
 -- The sizes of the images ({width, height}, false if unknown) from the starts of their files, loaded at the same
--- time for at most timeout ms, and the indices of the ones that didn't answer in time.
+-- time for at most timeout ms, and the indices of the ones that may answer when asked again: they didn't answer in
+-- time, the connection failed or they were throttled.
 function common.imageSizes(urls, timeout)
     local requests = {}
     for i, url in ipairs(urls) do
@@ -159,7 +177,8 @@ function common.imageSizes(urls, timeout)
         local width, height
         if ok then
             width, height = image.size(response.body)
-        elseif response.code == "timeout" then
+        elseif response.code == "timeout" or response.code == "network" or response.status == 429 or
+            response.status == 408 then
             timedOut[#timedOut + 1] = i
         end
         sizes[i] = width and {width, height} or false
@@ -167,14 +186,30 @@ function common.imageSizes(urls, timeout)
     return sizes, timedOut
 end
 
+-- The response of the request like request:wait() (its error is raised), in a list update: a cancel of the update
+-- is noticed within 500 ms and raised.
+function common.wait(request, update)
+    while true do
+        local ok, response = pcall(request.wait, request, 500)
+        if update.cancelled() then
+            raise("cancelled", "Download cancelled")
+        end
+        if not ok then
+            error(response, 0)
+        elseif response then
+            return response
+        end
+    end
+end
+
 -- Downloads the urls, at most options.parallel (2) at the same time, and calls handler(i, response) with the
 -- response of urls[i] (in the order they come). A request that fails, or whose handler returns false (and a
 -- message), is tried again up to options.retries times (without it: never, but http retries as usual), from its
--- second retry on after a pause (1 s, doubling up to 15 s). Then its error is raised. The requests start
--- options.interval ms apart: it grows by half with a retry after a pause and shrinks by a third with a success,
--- between options.minInterval (0) and options.maxInterval (4000). options keeps it, the start of the last request
--- (last) and the number of requests (count) for the next call. options.timeout: of a request (30000 ms). A cancel
--- of the update is noticed within 250 ms.
+-- second retry on after a pause (2 s, doubling up to 15 s). Then its error is raised (offline at once). The
+-- requests start options.interval ms apart: it grows by half with a retry after a pause and shrinks by a third with
+-- a success, between options.minInterval (0, it only grows from above 0) and options.maxInterval (4000). options
+-- keeps it, the start of the last request (last) and the number of requests (count) for the next call.
+-- options.timeout: of a request (30000 ms). A cancel of the update is noticed within 250 ms.
 function common.downloadAll(urls, update, handler, options)
     local maxParallel, maxRetries = options.parallel or 2, options.retries or 0
     local minInterval, maxInterval = options.minInterval or 0, options.maxInterval or 4000
@@ -221,7 +256,7 @@ function common.downloadAll(urls, update, handler, options)
                 options.interval = options.interval * 2 // 3
             else
                 message = ok and (message or "Couldn't parse " .. urls[r.i]) or response.message
-                if retries[r.i] >= maxRetries then
+                if retries[r.i] >= maxRetries or not ok and response.code == "offline" then
                     if ok then
                         raise("parse", message)
                     end
@@ -733,6 +768,10 @@ local function fieldValue(section, name, item, page, init, limit)
     return value
 end
 
+-- the text of an item, from the subject: the positions of the matches are the ones of its text (they differ from the
+-- ones of the body where that isn't UTF-8)
+local anyrx = re.compile("(?s).*")
+
 -- The items of an item list (each, within, fields) in the page: a table per match of each with its fields,
 -- searched in its text (from its match to the next one). nil if the start of within isn't there. progress(done,
 -- count), optional, is called now and then with the bytes of the region done and all of them (e.g. for
@@ -757,7 +796,7 @@ local function findItems(spec, page, progress)
         local itemLimit = following and following.first or limit
         local item = {}
         if needsText then
-            item.text = page.body:sub(match.first, itemLimit and itemLimit - 1 or -1)
+            item.text = anyrx:match(page.subject, match.first, itemLimit)
         end
         for _, name in ipairs(spec.fieldOrder) do
             item[name] = match[name]
@@ -779,15 +818,20 @@ end
 local function addMangas(spec, page, mangas, known, progress)
     local items = findItems(spec, page, progress) or {}
     local added = 0
-    for _, item in ipairs(items) do
+    for i, item in ipairs(items) do
         local url, title = item.url, item.title
-        if url and url ~= "" and title and not known[url] then
+        -- (an item without a title would keep out a later one of the url that has it)
+        if url and url ~= "" and title and title ~= "" and not known[url] then
             known[url] = true
             added = added + 1
             local n = #mangas.urls + 1
             mangas.titles[n] = title
             mangas.urls[n] = url
             mangas.popularity[n] = item.popularity or 0
+        end
+        -- (lets the GUI go on, the page is searched)
+        if progress and i % 500 == 0 then
+            progress(1, 1)
         end
     end
     return #items, added
@@ -807,7 +851,7 @@ end
 local function pagedList(spec, update, state)
     local pageSize = spec.pageSize or 1
     local estimatedPages = math.max(spec.estimatedPages or 100, (update.currentSize + pageSize - 1) // pageSize)
-    local maxPages = 3 * estimatedPages
+    local maxPages = update.pageLimit or 3 * estimatedPages
 
     -- a retry continues with the pages the failed attempt didn't get
     if not state.nextPage then
@@ -824,9 +868,12 @@ local function pagedList(spec, update, state)
         last = last + 1
         requests[last] = http.start(url, {timeout = spec.timeout or 30000})
     end
+    local function pageUrlOf(n)
+        return common.url(source.baseUrl, common.fill(spec.url, {page = n}))
+    end
     local function requestNextPage()
         if state.nextPage <= maxPages then
-            requestPage(common.url(source.baseUrl, common.fill(spec.url, {page = state.nextPage})))
+            requestPage(pageUrlOf(state.nextPage))
             state.nextPage = state.nextPage + 1
         end
     end
@@ -848,25 +895,34 @@ local function pagedList(spec, update, state)
         if request:failed() then
             request:restart()
         end
-        local response = request:wait()
+        local ok, response = pcall(common.wait, request, update)
         if update.cancelled() then
             raise("cancelled", "Download cancelled")
         end
 
         requests[first] = nil
         first = first + 1
-        local pageUrl = table.remove(state.queued, 1)
+        local pageUrl = state.queued[1]
 
-        local page = pageOf(response)
-        -- a page that was cut off is requested once more
-        if spec.complete and not common.find(spec.complete, page) then
-            page = pageOf(http.get(pageUrl, {timeout = spec.timeout or 30000}))
-            if not common.find(spec.complete, page) then
-                raise("parse", "A page of the manga list is incomplete.")
+        local matches, added = 0, 0
+        if not ok then
+            -- many sites answer the pages after the last one with 404: they count as empty pages
+            if (response.status ~= 404 and response.status ~= 410) or pageUrl == pageUrlOf(1) then
+                error(response, 0)
             end
+        else
+            local page = pageOf(response)
+            -- a page that was cut off is requested once more
+            if spec.complete and not common.find(spec.complete, page) then
+                page = pageOf(common.wait(http.start(pageUrl, {timeout = spec.timeout or 30000}), update))
+                if not common.find(spec.complete, page) then
+                    raise("parse", "A page of the manga list is incomplete.")
+                end
+            end
+            matches, added = addMangas(spec.mangas, page, state.mangas, state.known)
         end
+        table.remove(state.queued, 1)
 
-        local matches, added = addMangas(spec.mangas, page, state.mangas, state.known)
         if matches >= pageSize and added > 0 then
             requestNextPage()
             -- the short pages before this one weren't the end: they are fetched once more
@@ -899,13 +955,13 @@ local function singleList(spec, update, state)
     if spec.popular and not state.popular then
         local popular = spec.popular
         local requests = {}
-        for i = 1, popular.pages or 1 do
+        for i = 1, math.min(popular.pages or 1, update.pageLimit or math.huge) do
             requests[i] = http.start(common.url(source.baseUrl, common.fill(popular.url, {page = i})),
                                      {timeout = popular.timeout or 30000})
         end
         local mangas, known = newMangas(), {}
         for _, popularRequest in ipairs(requests) do
-            local ok, response = pcall(popularRequest.wait, popularRequest)
+            local ok, response = pcall(common.wait, popularRequest, update)
             if update.cancelled() then
                 raise("cancelled", "Download cancelled")
             end
@@ -922,14 +978,10 @@ local function singleList(spec, update, state)
     -- a list that failed or was cut off is requested once more
     local page
     for attempt = 1, 2 do
-        -- the download can take a while, a cancel is noticed meanwhile
-        local ok, response
-        repeat
-            ok, response = pcall(request.wait, request, 500)
-            if update.cancelled() then
-                raise("cancelled", "Download cancelled")
-            end
-        until not ok or response
+        local ok, response = pcall(common.wait, request, update)
+        if update.cancelled() then
+            raise("cancelled", "Download cancelled")
+        end
         if ok then
             page = pageOf(response)
             if not spec.complete or common.find(spec.complete, page) then
@@ -986,18 +1038,23 @@ function common.fetchMangaList(update)
     log("mangas:", #mangas.urls)
     update.progress(100)
 
-    -- relative to the site if they all are on it (the lists are large)
+    -- relative to the site if they all are on it (the lists are large, the progress lets the GUI go on)
     local prefix = source.baseUrl .. "/"
     local relative = true
-    for _, url in ipairs(mangas.urls) do
+    for i, url in ipairs(mangas.urls) do
         if url:sub(1, #prefix) ~= prefix then
             relative = false
             break
+        elseif i % 500 == 0 then
+            update.progress(100)
         end
     end
     if relative then
         for i, url in ipairs(mangas.urls) do
             mangas.urls[i] = url:sub(#source.baseUrl + 1)
+            if i % 500 == 0 then
+                update.progress(100)
+            end
         end
     end
     return {titles = mangas.titles, urls = mangas.urls, popularity = mangas.popularity, absoluteUrls = not relative}

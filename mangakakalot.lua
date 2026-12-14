@@ -47,14 +47,17 @@ function fetchMangaList(update)
     if #sitemaps == 0 then
         raise("parse", "Couldn't find the manga sitemaps.")
     end
+    -- (a check of the source: the first ones)
+    for i = #sitemaps, (update.pageLimit or #sitemaps) + 1, -1 do
+        sitemaps[i] = nil
+    end
     update.progress(5)
 
     -- the sitemaps have no titles: the ones of the popular pages or of the last list are taken, the others are
-    -- made from the slug. A popular page that fails only costs the order (and is a message).
-    local message
+    -- made from the slug. A popular page that fails only costs the order (and is a message, also after a retry).
     if not state.popularDone then
-        state.popular = {}
-        for page = 1, 2 do
+        state.popular, state.popularMessage = {}, nil
+        for page = 1, math.min(2, update.pageLimit or 2) do
             if update.cancelled() then
                 break
             end
@@ -62,7 +65,7 @@ function fetchMangaList(update)
             local ok, response = pcall(http.get, url, {timeout = 5000, retries = 0})
             if not ok then
                 log("A popular page failed:", response.message)
-                message = "Couldn't load the popular titles: " .. response.message
+                state.popularMessage = "Couldn't load the popular titles: " .. response.message
                 break
             end
             for slug, title in popularrx:gmatch(response.body) do
@@ -101,10 +104,14 @@ function fetchMangaList(update)
         for slug in slugrx:gmatch(response.body) do
             found[#found + 1] = slug
         end
+        log("sitemap", missing[k], "matches:", #found)
+        -- e.g. an error page, a retry asks again
+        if #found == 0 then
+            return false, "No mangas in " .. missing[k]
+        end
         state.sitemapSlugs[missing[k]] = found
         done = done + 1
         update.progress(10 + 85 * done // #sitemaps)
-        log("sitemap", missing[k], "matches:", #found)
         return true
     end, {timeout = 60000})
     -- (the progress lets the GUI go on in the long loops)
@@ -139,7 +146,7 @@ function fetchMangaList(update)
     end
     log("mangas:", #list.urls)
     update.progress(100)
-    return list, message
+    return list, state.popularMessage
 end
 
 -- --- the info
@@ -157,7 +164,7 @@ end
 
 -- The chapters of the api, oldest first. request: its first page if it was started already.
 local function chapters(slug, request)
-    local list, known, offset = {}, {}, 0
+    local list, known, offset, total = {}, {}, 0
     for _ = 1, 10 do
         local data = common.json((request or chapterPage(slug, offset)):wait().body)
         request = nil
@@ -179,10 +186,16 @@ local function chapters(slug, request)
             end
         end
         offset = offset + #items
-        local pagination = data.data.pagination
-        if type(pagination) ~= "table" or pagination.has_more ~= true or #items == 0 then
+        -- limit=-1 has had all of them so far, the pagination has no has_more: more are there if total says so
+        local pagination = type(data.data.pagination) == "table" and data.data.pagination or {}
+        total = tonumber(pagination.total)
+        if #items == 0 or not (pagination.has_more == true or total and offset < total) then
             break
         end
+    end
+    -- (only the newest ones: the merge would take the others for removed)
+    if total and offset < total then
+        raise("parse", "The chapter list is incomplete.")
     end
     return common.reverse(list)
 end
@@ -278,10 +291,11 @@ end
 -- The images joined into pages again (the rest of a piece is its appendUrl, stitched below it).
 local function joinSplitPages(urls)
     local start = clock()
-    -- The sizes that didn't come in time are asked for once more: the list is stored with the chapter, pages that
-    -- weren't joined because of a slow connection would stay that way.
+    -- The sizes that didn't come (in time, or the CDN throttled) are asked for once more after a pause: the list is
+    -- stored with the chapter, pages that weren't joined because of a slow connection would stay that way.
     local sizes, timedOut = common.imageSizes(urls, 8000)
     if #timedOut > 0 then
+        sleep(1500)
         local again = {}
         for k, i in ipairs(timedOut) do
             again[k] = urls[i]
@@ -291,7 +305,8 @@ local function joinSplitPages(urls)
             sizes[i] = more[k]
         end
         if #stillTimedOut * 4 > #urls then
-            raise("timeout", "The pages of the chapter couldn't be checked, the connection is too slow.")
+            raise("timeout", "The pages of the chapter couldn't be checked, the connection is too slow or the " ..
+                      "site is busy.")
         end
     end
 

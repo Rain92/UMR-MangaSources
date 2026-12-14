@@ -19,7 +19,7 @@ The simple sources are only a definition: where the pages are, and regular expre
 Everything else goes into the script (see "Scripts" below).
 
 ```yaml
-name: MangaTown                         # shown in the app, identifies the source (cache, favorites)
+name: MangaTown                         # shown in the app (the id in the index identifies the source)
 baseUrl: https://www.mangatown.com      # the site, without a / at the end
 headers:                                # for the requests to the domains and their subdomains
   mangahere.org: {Referer: 'https://www.mangatown.com/'}
@@ -40,14 +40,15 @@ is written `''`). `(?s)` at the start lets `.` match line breaks too. The value 
 or the whole match without groups. A list of patterns means: the first one that matches.
 
 **Fields** are values on a page: a pattern (or a list of them), or `{match: pattern, remove: pattern, lines:
-true, lua: function}`. `remove` removes what it matches from the value. `lines: true` keeps the line breaks of the
-html (of a text that has them instead of `<br>`). `lua` names a function of the script that makes the value: it
-gets the item (the fields so far, `text`: the html of the item) and the page (`url`, `body`) and returns the value.
+true, lua: function}`. `remove` removes what it matches from the value (not of `url`, `cover` and `popularity`).
+`lines: true` keeps the line breaks of the html (of a text that has them instead of `<br>`), only for the fields
+that are a text (`status`, `summary`, ...). `lua` names a function of the script that makes the value: it gets
+the item (the fields so far, `text`: the html of the item) and the page (`url`, `body`) and returns the value.
 The values are converted by their name:
 
 | field                          | value                                                                     |
 |--------------------------------|---------------------------------------------------------------------------|
-| `url`, `cover`                 | resolved against the url of the page (`//host/x`, `/x`, `x`), `&amp;` is `&` |
+| `url`, `cover`                 | resolved against the url of the page (`//host/x`, `/x`, `x`, `?x`, `#x`) like a browser does, `&amp;` is `&` |
 | `author`, `artist`, `genres`   | the texts of the links (each once, `remove` from each) joined by `, `, else the text |
 | `popularity`                   | a number, the higher the more popular                                     |
 | `title`                        | the text (entities, whitespace collapsed), a `<` is no tag (e.g. in an attribute) |
@@ -61,8 +62,8 @@ the start but without the end is incomplete (cut off) and fails.
 
 **Pages** that a section loads can be checked: `expect` (a pattern the page must have, else it fails),
 `complete` (a pattern a page has when it wasn't cut off) and `notFound` (its text is the message of a manga or
-chapter that isn't there, e.g. "has been licensed": when `expect` fails or the chapter list isn't there).
-`timeout` is in ms.
+chapter that isn't there, e.g. "has been licensed": when `expect` fails or the chapter list isn't there). `info`
+and `pages` have all three, `list` has `complete`, `list.popular` and `image` have none. `timeout` is in ms.
 
 ### list
 
@@ -76,6 +77,8 @@ list:
     each: '<a class="manga_cover" href="(?<url>/manga/[^"]*?)" title="(?<title>.*?)">'
     popularity: 'Views:\s*(\d+)'        # else the order of the list
 ```
+
+The pages after the last one can be empty or not found (404).
 
 A list on one page has no `{page}` in its `url`. It can have popular pages, whose mangas come first (in their
 order), the rest of the list after them:
@@ -142,7 +145,9 @@ Helpers in `common.lua`:
   `common.fill(template, values)`, `common.find(patterns, page, init, limit)`, `common.unpackJs(script)` (the
   script of a packed `eval(function(p,a,c,k,e,d){...})`)
 - downloads: `common.downloadAll(urls, update, handler, options)` (at most a few at a time, paced and retried, for
-  list updates), `common.imageSizes(urls, timeout)` (from the starts of the files)
+  list updates), `common.wait(request, update)` (`request:wait()` in a list update, ends with a cancel of it),
+  `common.imageSizes(urls, timeout)` (from the starts of the files, and the ones to ask again: no answer in time
+  or throttled)
 - json: `common.json(text)` (the table, nil if it isn't json), `common.str(object, key)` (a string or number as
   a text, else ""), `common.list(object, key)` (a table, else an empty one)
 - values and lists: `common.number(text)`, `common.capitalize(text)`, `common.join(names)` (trimmed, each once,
@@ -153,6 +158,11 @@ Helpers in `common.lua`:
 
 `common.fetchMangaInfo(url)` also returns the page (`url`, `body`), for a script that wants more of it. What the
 helpers take and return is described in `common.lua`.
+
+The app's check of the sources against their sites (`tests/run.sh live`) loads only the first pages of the lists:
+its list updates have `update.pageLimit`, and a script that loads the list itself loads at most that many pages of
+each part of it (e.g. of the popular titles, and of the catalogue or its sitemaps). The `list` section of a
+definition does that by itself.
 
 Keep the scripts short: what more than one source needs belongs into `common.lua` (or, for work on large data,
 into the app as a library function).
@@ -169,7 +179,8 @@ libraries:                              # run before the scripts, in this order
   - id: common                          # the file is <id>.lua
     version: 3.0
 sources:                                # in the order the app shows them
-  - id: mangatown                       # the base name of its files
+  - id: mangatown                       # the base name of its files; the user's data (favorites, cache) is
+                                        # kept by it, so it stays when the source is renamed
     name: MangaTown                     # the name of its definition (shown in the update prompt)
     version: 3.3
     files: [mangatown.yaml, mangatown.lua, mangatown.png]

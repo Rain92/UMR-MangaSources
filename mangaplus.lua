@@ -35,8 +35,10 @@ local function successOf(body)
     raise("failed", (subject == "" or text_ == "") and subject .. text_ or subject .. ": " .. text_)
 end
 
-local function get(url, timeout)
-    return successOf(http.get(url, {timeout = timeout, headers = headers}).body)
+-- update: of a list update, a cancel of it ends the wait
+local function get(url, timeout, update)
+    local request = http.start(url, {timeout = timeout, headers = headers})
+    return successOf((update and common.wait(request, update) or request:wait()).body)
 end
 
 -- --- the list
@@ -51,14 +53,11 @@ end
 --      int32 language = 7;   // 0 = english (omitted)
 --    }
 function fetchMangaList(update)
-    local response = http.get(api .. mangalistUrl, {timeout = 20000, headers = headers})
-    if update.cancelled() then
-        raise("cancelled", "Download cancelled")
-    end
+    local allTitles = get(api .. mangalistUrl, 20000, update)
     update.progress(40)
 
     local ids, titles = {}, {}
-    for _, group in ipairs(messages(message(successOf(response.body), 25), 1)) do
+    for _, group in ipairs(messages(message(allTitles, 25), 1)) do
         for _, title in ipairs(messages(group, 2)) do
             local id, name = int(title, 1), text.trim(bytes(title, 2))
             if int(title, 7) == 0 and id ~= 0 and name ~= "" and not titles[id] then
@@ -78,7 +77,7 @@ function fetchMangaList(update)
     -- a ranking that couldn't be loaded only costs the order
     local rankingError
     for _, kind in ipairs({"hottest", "completed"}) do
-        local ok, ranking = pcall(get, api .. common.fill(rankingUrl, {type = kind}), 10000)
+        local ok, ranking = pcall(get, api .. common.fill(rankingUrl, {type = kind}), 10000, update)
         if update.cancelled() then
             raise("cancelled", "Download cancelled")
         end
