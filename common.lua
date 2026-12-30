@@ -562,7 +562,8 @@ end
 local kinds = {
     timeout = "integer", pageSize = "integer", estimatedPages = "integer", pages = "integer",
     url = "string", page = "string", order = "order",
-    expect = "patterns", notFound = "patterns", complete = "patterns", count = "patterns", when = "patterns",
+    expect = "patterns", notFound = "patterns", notFoundUrl = "patterns", complete = "patterns", count = "patterns",
+    when = "patterns",
     each = "pattern", within = "within",
 }
 -- The keys of each section (subsections are tables), fields: the fields in the order they are read.
@@ -573,12 +574,13 @@ local schema = {
         popular = {url = true, pages = true, timeout = true, mangas = {fields = {"url", "title"}}},
     },
     info = {
-        timeout = true, expect = true, notFound = true, complete = true,
+        timeout = true, expect = true, notFound = true, notFoundUrl = true, complete = true,
         fields = {"author", "artist", "status", "genres", "summary", "cover", "releaseYear"},
         chapters = {order = true, fields = {"url", "title"}},
     },
     pages = {
-        timeout = true, expect = true, notFound = true, complete = true, count = true, page = true,
+        timeout = true, expect = true, notFound = true, notFoundUrl = true, complete = true, count = true,
+        page = true,
         images = {fields = {"url"}},
     },
     image = {when = true, timeout = true, within = true, fields = {"url"}},
@@ -681,10 +683,14 @@ end
 -- --- pages and their parts
 
 -- A page of the site: {url (after redirects), body, subject (re.text of the body)}. spec: a section with
--- timeout, expect, notFound, complete. what: for the messages.
+-- timeout, expect, notFound, notFoundUrl, complete. what: for the messages.
 local function loadPage(url, spec, what)
     local response = http.get(url, {timeout = spec.timeout})
     local page = {url = response.url, body = response.body}
+    if spec.notFoundUrl and common.find(spec.notFoundUrl, {subject = page.url}) then
+        -- like the sites that answer with the status
+        raise("http", "The site doesn't have " .. what .. ".", 404)
+    end
     page.subject = re.text(page.body)
     if spec.expect and not common.find(spec.expect, page) then
         common.notFound(spec, page)

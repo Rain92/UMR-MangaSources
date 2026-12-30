@@ -3,7 +3,7 @@
 # the one of the app (LuaSource::majorVersion).
 libraries:
   - id: common
-    version: 3.1
+    version: 3.2
 sources:
   - id: mangakakalot
     name: Mangakakalot
@@ -15,7 +15,7 @@ sources:
     files: [mangatown.yaml, mangatown.lua, mangatown.png]
   - id: mangahere
     name: MangaHere
-    version: 3.0
+    version: 3.1
     files: [mangahere.yaml, mangahere.lua, mangahere.png]
   - id: mangadex
     name: MangaDex

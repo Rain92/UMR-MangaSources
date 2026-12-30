@@ -32,6 +32,8 @@ info:
   complete: '<div class="footer-bar">'
   # blocked titles and the ones without chapters have a message instead of the chapter list
   notFound: '(?s)<p class="detail-block-content">(.*?)</p>'
+  # the urls of mangas it doesn't know are redirected to its search (the ones it took down are 404)
+  notFoundUrl: '/search\?'
   author:
     match: '<p class="detail-info-right-say">\s*Author:(.*?)</p>'
     remove: '^\[.*\]$'                   # placeholders like [Add]

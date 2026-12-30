@@ -62,8 +62,9 @@ the start but without the end is incomplete (cut off) and fails.
 
 **Pages** that a section loads can be checked: `expect` (a pattern the page must have, else it fails),
 `complete` (a pattern a page has when it wasn't cut off) and `notFound` (its text is the message of a manga or
-chapter that isn't there, e.g. "has been licensed": when `expect` fails or the chapter list isn't there). `info`
-and `pages` have all three, `list` has `complete`, `list.popular` and `image` have none. `timeout` is in ms.
+chapter that isn't there, e.g. "has been licensed": when `expect` fails or the chapter list isn't there).
+`notFoundUrl` is a pattern of the url that the site redirects to when it doesn't have the page (e.g. its search),
+that is like a 404. `info` and `pages` have all four, `list` has `complete`, `list.popular` and `image` have none. `timeout` is in ms.
 
 ### list
 
